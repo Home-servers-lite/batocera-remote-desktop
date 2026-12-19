@@ -1,0 +1,38 @@
+#!/bin/bash
+set -e
+
+app_dir=/userdata/tailscale
+pid_file=/var/run/batocera-tailscaled.pid
+
+is_running() {
+    [[ -s "$pid_file" ]] &&
+        read -r pid < "$pid_file" &&
+        [[ "$pid" =~ ^[1-9][0-9]*$ ]] &&
+        [[ "$(readlink "/proc/$pid/exe")" == "$app_dir/tailscaled" ]]
+}
+
+case "${1:-}" in
+    start)
+        if is_running; then
+            exit 0
+        fi
+        if [[ ! -c /dev/net/tun ]]; then
+            mkdir -p /dev/net
+            mknod -m 600 /dev/net/tun c 10 200
+        fi
+        "$app_dir/tailscaled" --state="$app_dir/state" >> "$app_dir/tailscaled.log" 2>&1 < /dev/null &
+        echo "$!" > "$pid_file"
+        ;;
+    stop)
+        if is_running; then
+            kill "$pid"
+        fi
+        rm -f "$pid_file"
+        ;;
+    status)
+        is_running
+        ;;
+    *)
+        exit 1
+        ;;
+esac

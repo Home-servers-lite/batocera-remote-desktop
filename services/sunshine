@@ -1,0 +1,117 @@
+#!/bin/bash
+set -euo pipefail
+
+export DISPLAY=:0.0
+export HOME=/userdata/system/add-ons/sunshine
+app_image="$HOME/sunshine.AppImage"
+log_dir=/userdata/system/logs
+log_file="$log_dir/sunshine.log"
+pid_file=/var/run/batocera-sunshine.pid
+
+is_running() {
+    local executable
+    [[ -s "$pid_file" ]] || return 1
+    read -r pid < "$pid_file" || return 1
+    [[ "$pid" =~ ^[1-9][0-9]*$ ]] || return 1
+    executable=$(readlink "/proc/$pid/exe") || return 1
+    [[ "$executable" == "$app_image" ||
+       "$executable" == /tmp/.mount_sunshi*/usr/bin/sunshine ]]
+}
+
+start() {
+    if is_running; then
+        return 0
+    fi
+    mkdir -p "$log_dir"
+    cd "$HOME"
+    "$app_image" >> "$log_file" 2>&1 < /dev/null &
+    pid=$!
+    echo "$pid" > "$pid_file"
+    sleep 2
+    if ! kill -0 "$pid" 2>/dev/null; then
+        rm -f "$pid_file"
+        echo "Sunshine exited during startup. Recent log output:" >&2
+        tail -n 20 "$log_file" >&2
+        echo "Run $0 diagnose for GPU and display details." >&2
+        return 1
+    fi
+}
+
+stop() {
+    if is_running; then
+        kill "$pid"
+    fi
+    rm -f "$pid_file"
+}
+
+restart() {
+    stop
+    start
+}
+
+status() {
+    if is_running; then
+        echo "Sunshine is running."
+    else
+        echo "Sunshine is stopped."
+        return 1
+    fi
+}
+
+diagnose() {
+    echo "Sunshine diagnostics"
+    status || true
+    echo "Architecture: $(uname -m)"
+    echo "Display: $DISPLAY"
+    if [[ -S /tmp/.X11-unix/X0 ]]; then
+        echo "X11 socket: /tmp/.X11-unix/X0"
+    else
+        echo "X11 socket for $DISPLAY was not found."
+    fi
+    if [[ -x "$app_image" ]]; then
+        echo "AppImage: $app_image"
+    else
+        echo "AppImage is missing or not executable: $app_image"
+    fi
+
+    echo
+    echo "Graphics adapters and kernel drivers"
+    if command -v lspci >/dev/null; then
+        lspci -nnk | grep -Ei -A 3 'VGA compatible controller|3D controller|Display controller' ||
+            echo "No PCI graphics adapter reported."
+    else
+        echo "lspci is unavailable."
+    fi
+    if [[ -d /dev/dri ]]; then
+        ls -l /dev/dri
+    else
+        echo "No /dev/dri device directory found."
+    fi
+    if command -v nvidia-smi >/dev/null; then
+        nvidia-smi --query-gpu=name,driver_version --format=csv,noheader ||
+            echo "nvidia-smi could not query the NVIDIA driver."
+    fi
+
+    echo
+    echo "Recent Sunshine log"
+    if [[ -r "$log_file" ]]; then
+        tail -n 40 "$log_file"
+    else
+        echo "No readable Sunshine log at $log_file."
+    fi
+}
+
+uninstall() {
+    stop
+    rm -f "$app_image"
+}
+
+case "${1:-}" in
+    start|stop|restart|status|diagnose|uninstall)
+        "$1"
+        ;;
+    *)
+        echo "Usage: $0 {start|stop|restart|status|diagnose|uninstall}" >&2
+        exit 1
+        ;;
+esac
